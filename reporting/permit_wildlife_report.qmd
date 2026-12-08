@@ -13,21 +13,21 @@ The contents have been reviewed and validated by [Your Name], [Your Role] on [Da
 
 # Report scope
 
-This report summarizes urchins recorded in the recovery and margin dissection datasets and leather stars recorded in the recovery and margin observation sheets for California Department of Fish and Wildlife Specific Use Permit S-191260004-23279-001. Urchin summaries are shown by survey, site, year, and species. Leather-star observations are reported separately from sacrificed specimens.
+This report summarizes urchins recorded in the recovery and margin dissection datasets and leather stars recorded in the recovery and margin observation sheets for California Department of Fish and Wildlife Specific Use Permit S-191260004-23279-001. Summaries include year, date, species, recorded sex, site, coordinates, and MPA assignment where available. Leather-star observations are reported separately from sacrificed specimens.
 
 The permit was effective November 30, 2023, through November 29, 2026. The permit instructions state that the Mandatory Wildlife Report (MWR) is due within 30 days after expiration, or when a renewal application is submitted, whichever comes first. If no renewal application was submitted earlier, 30 days after expiration is December 29, 2026.
 
 ::: {.callout-important}
-The amended permit authorizes up to 8,100 purple sea urchins and 8,100 red sea urchins over the permit term. It authorizes 300 leather-star observations, with lethal take prohibited. The loaded leather-star records sum to 450 observations during the permit term (320 recovery and 130 margin). This is above the stated quantity of 300 and needs reconciliation with the permit holder before this report is submitted. Confirm that the observation `count` fields represent individuals, and that all records belong to this permit.
+The amended permit authorizes up to 8,100 purple sea urchins and 8,100 red sea urchins over the permit term. It authorizes 300 leather-star observations, with lethal take prohibited. Permit-term totals are compared with those limits below. Missing MPA assignments and unmatched location records are retained and identified in the report; confirm that all records belong to this permit before submission.
 :::
 
 # Data and counting approach
 
-The dissection CSVs do not contain a disposition field. As directed by the data provider, all records in these dissection datasets are treated as sacrificed specimens. Each row is counted as one measured urchin; sample numbers are not treated as unique individual identifiers. In the margin data, the source label `purple_urchins` is standardized to `purple_urchin` for summaries; the source records are otherwise retained.
+The full dissection file does not contain a disposition or life-stage field. As directed by the data provider, counted urchin records are treated as sacrificed specimens; life stage is reported as not recorded rather than inferred. Each retained row is one specimen; sample numbers are not treated as unique individual identifiers. Recovery sites resampled in the same year are represented by the latest survey date, following the site-table processing rules. Margin records retain the source label `purple_urchins` for traceability and are grouped under purple sea urchin in summaries.
 
-For leather stars, the `count` field is summed because a row may record more than one observed animal. These records are treated as in-situ observations only, with no lethal take. Sixteen recovery observation records dated before the permit effective date are excluded from permit-term tallies.
+For leather stars, the `count` field is summed because a row may record more than one observed animal. These records are treated as in-situ observations only, with no lethal take. Recovery observations before the permit effective date are excluded from permit-term tallies.
 
-The MWR instructions group records by a single location and date, with age/life stage or take-method category. The annual tables below provide the requested site-year summaries; the date-level tables provide a more detailed supporting breakdown. This report does not replace the Department's MWR form. Review the form's required fields—such as exact MPA, coordinates, coordinate source/accuracy, and event-specific capture method—against field records before filing.
+The MWR instructions group records by a single location and date, with age/life stage or take-method category. The annual tables below provide the requested site-year summaries; the date-level tables provide a more detailed supporting breakdown. Records are retained when MPA information is missing. This report does not replace the Department's MWR form. Review the form's required fields—such as exact MPA, coordinates, coordinate source/accuracy, and event-specific capture method—against field records before filing.
 
 ```{r}
 #| label: load-packages
@@ -39,11 +39,14 @@ library(knitr)
 
 ```{r}
 #| label: load-data
-recovery_path <- "/Volumes/enhydra/data/kelp_recovery/MBA_kelp_forest_database/processed/dissection/dissection_data_recovery.csv"
-margin_path <- "/Volumes/enhydra/data/kelp_recovery/MBA_kelp_forest_database/processed/dissection/dissection_data_margin.csv"
+data_root <- "/Volumes/enhydra/data/kelp_recovery/MBA_kelp_forest_database"
+dissection_path <- file.path(data_root, "processed/dissection/dissection_data_cleanedv3.csv")
+recovery_site_table_path <- file.path(data_root, "processed/recovery_site_table.csv")
+margin_site_table_path <- file.path(data_root, "processed/margin_site_table.csv")
 
-recovery_dissection <- readr::read_csv(recovery_path, show_col_types = FALSE)
-margin_dissection <- readr::read_csv(margin_path, show_col_types = FALSE)
+dissection_dat <- readr::read_csv(dissection_path, show_col_types = FALSE)
+recovery_meta <- readr::read_csv(recovery_site_table_path, show_col_types = FALSE)
+margin_meta <- readr::read_csv(margin_site_table_path, show_col_types = FALSE)
 
 recovery_derm <- googlesheets4::read_sheet(
   "https://docs.google.com/spreadsheets/d/1CDyHJqlKW5uRpg2Y9a7cfW5_a-5n_OkGv_RbiEKGDnA/edit?gid=344647275#gid=344647275",
@@ -58,83 +61,224 @@ margin_derm <- googlesheets4::read_sheet(
   janitor::clean_names()
 ```
 
-The CSV paths above refer to the processed files on the mounted data volume. Rendering also requires access to both Google Sheets; `googlesheets4` may prompt for authentication.
+The CSV paths above refer to the full dissection export and the recovery and margin site tables on the mounted data volume. Rendering also requires access to both Google Sheets; `googlesheets4` may prompt for authentication.
 
 ```{r}
 #| label: prepare-counts
 permit_start <- as.Date("2023-11-30")
 permit_end <- as.Date("2026-11-29")
 
-recovery_urchins <- recovery_dissection |>
+normalize_site <- function(x) {
+  stringr::str_replace(x, "^([A-Za-z]+)_?([0-9]+)$", function(value) {
+    parts <- stringr::str_match(value, "^([A-Za-z]+)_?([0-9]+)$")
+    paste0(toupper(parts[, 2]), "_", stringr::str_pad(parts[, 3], width = 2, pad = "0"))
+  })
+}
+
+recovery_meta_2024 <- recovery_meta |>
   transmute(
-    survey = "Recovery",
-    site = site_official,
-    collection_date = as.Date(survey_date),
-    year = year(as.Date(survey_date)),
-    species_source = species,
-    species = recode(
-      species_source,
-      purple_urchin = "Purple sea urchin",
-      red_urchin = "Red sea urchin"
-    ),
-    scientific_name = recode(
-      species_source,
-      purple_urchin = "Strongylocentrotus purpuratus",
-      red_urchin = "Mesocentrotus franciscanus"
-    ),
-    latitude,
-    longitude
+    site_name_2024, site_type_2024, site_name_2025, site_type_2025, zone,
+    site_lookup_matched = TRUE
+  ) |>
+  distinct()
+
+stopifnot(
+  !anyDuplicated(recovery_meta_2024[c("site_name_2024", "site_type_2024", "zone")])
+)
+
+recovery_meta_2025 <- recovery_meta |>
+  transmute(
+    site_name_2025, site_type_2025, zone,
+    site_lookup_matched = TRUE
+  ) |>
+  distinct()
+
+stopifnot(
+  !anyDuplicated(recovery_meta_2025[c("site_name_2025", "site_type_2025", "zone")])
+)
+
+recovery_2024 <- dissection_dat |>
+  filter(survey_type == "Recovery", year(date_collected) == 2024) |>
+  left_join(
+    recovery_meta_2024,
+    by = c("site_number" = "site_name_2024", "site_type" = "site_type_2024", "zone")
+  ) |>
+  filter(!is.na(site_name_2025)) |>
+  transmute(
+    survey = "Recovery", site = site_name_2025, site_type = site_type_2025,
+    zone, transect, collection_date = date_collected, year = 2024L,
+    species_source = species, sex, latitude, longitude, mpa_name, mpa_type,
+    site_lookup_matched
   )
 
-margin_urchins <- margin_dissection |>
+recovery_2025 <- dissection_dat |>
+  filter(survey_type == "Recovery", year(date_collected) == 2025) |>
+  left_join(
+    recovery_meta_2025,
+    by = c("site_number" = "site_name_2025", "site_type" = "site_type_2025", "zone")
+  ) |>
   transmute(
-    survey = "Margin",
-    site,
-    collection_date = as.Date(date_collected),
-    year = year(as.Date(date_collected)),
-    species_source = species,
-    species = recode(
-      species_source,
-      purple_urchin = "Purple sea urchin",
-      purple_urchins = "Purple sea urchin",
-      red_urchin = "Red sea urchin"
-    ),
-    scientific_name = recode(
-      species_source,
-      purple_urchin = "Strongylocentrotus purpuratus",
-      purple_urchins = "Strongylocentrotus purpuratus",
-      red_urchin = "Mesocentrotus franciscanus"
-    ),
-    latitude,
-    longitude
+    survey = "Recovery", site = site_number, site_type, zone, transect,
+    collection_date = date_collected, year = 2025L, species_source = species,
+    sex, latitude, longitude, mpa_name, mpa_type,
+    site_lookup_matched = coalesce(site_lookup_matched, FALSE)
   )
+
+margin_location_lookup <- bind_rows(
+  margin_meta |>
+    transmute(
+      year = 2024L, site_key = site_name_2024, transect_key = transect,
+      site_official = site_name_2025, key_priority = 1L
+    ),
+  margin_meta |>
+    transmute(
+      year = 2025L, site_key = site_name_2025, transect_key = transect,
+      site_official = site_name_2025, key_priority = 1L
+    ),
+  margin_meta |>
+    transmute(
+      year = 2025L, site_key = site_name_2024, transect_key = transect,
+      site_official = site_name_2025, key_priority = 2L
+    )
+) |>
+  filter(!is.na(site_key)) |>
+  arrange(year, site_key, transect_key, key_priority) |>
+  distinct(year, site_key, transect_key, .keep_all = TRUE) |>
+  select(-key_priority)
+
+stopifnot(!anyDuplicated(margin_location_lookup[c("year", "site_key", "transect_key")]))
+
+recovery_urchins <- bind_rows(recovery_2024, recovery_2025) |>
+  group_by(year, site, site_type, zone) |>
+  filter(collection_date == max(collection_date, na.rm = TRUE)) |>
+  ungroup()
+
+margin_urchins <- dissection_dat |>
+  filter(survey_type == "Margin") |>
+  mutate(year = year(date_collected), transect_key = as.numeric(transect)) |>
+  left_join(
+    margin_location_lookup,
+    by = c("year", "site_number" = "site_key", "transect_key")
+  ) |>
+  transmute(
+    survey = "Margin", site = coalesce(site_official, site_number),
+    site_type = NA_character_, zone = NA_character_, transect,
+    collection_date = date_collected, year, species_source = species,
+    sex, latitude, longitude, mpa_name, mpa_type,
+    site_lookup_matched = !is.na(site_official)
+  )
+
+stopifnot(nrow(margin_urchins) == sum(dissection_dat$survey_type == "Margin"))
 
 urchins <- bind_rows(recovery_urchins, margin_urchins) |>
-  filter(collection_date >= permit_start, collection_date <= permit_end)
+  filter(collection_date >= permit_start, collection_date <= permit_end) |>
+  mutate(
+    species_source_clean = tolower(trimws(species_source)),
+    species_code = case_when(
+      is.na(species_source_clean) & site == "REC_04" & zone == "Shallow" & year == 2024 ~ "purple_urchin",
+      stringr::str_detect(species_source_clean, "pur") ~ "purple_urchin",
+      stringr::str_detect(species_source_clean, "red") ~ "red_urchin",
+      TRUE ~ NA_character_
+    ),
+    species = recode(
+      species_code,
+      purple_urchin = "Purple sea urchin",
+      red_urchin = "Red sea urchin",
+      .default = "Species not identified"
+    ),
+    scientific_name = recode(
+      species_code,
+      purple_urchin = "Strongylocentrotus purpuratus",
+      red_urchin = "Mesocentrotus franciscanus",
+      .default = NA_character_
+    ),
+    sex_report = case_when(
+      is.na(sex) | trimws(sex) == "" ~ "Not recorded",
+      tolower(sex) == "female" ~ "Female",
+      tolower(sex) == "male" ~ "Male",
+      TRUE ~ "Other/unspecified"
+    ),
+    life_stage = "Not recorded in source",
+    disposition = "S - sacrificed",
+    individuals = 1L
+  )
+
+recovery_locations <- bind_rows(
+  recovery_meta |>
+    transmute(
+      year = 2024L, site_key = site_name_2024,
+      site_type = site_type_2024, zone, latitude, longitude,
+      mpa_name, mpa_type, site_lookup_matched = TRUE
+    ),
+  recovery_meta |>
+    transmute(
+      year = 2025L, site_key = site_name_2025,
+      site_type = site_type_2025, zone, latitude, longitude,
+      mpa_name, mpa_type, site_lookup_matched = TRUE
+    )
+)
+
+stopifnot(!anyDuplicated(recovery_locations[c("year", "site_key", "site_type", "zone")]))
+
+margin_star_locations <- bind_rows(
+  margin_meta |>
+    transmute(
+      year = 2024L, site_key = site_name_2024, transect,
+      site_official = site_name_2025, latitude = latitude_2024,
+      longitude = longitude_2024, mpa_name, mpa_type, key_priority = 1L
+    ),
+  margin_meta |>
+    transmute(
+      year = 2025L, site_key = site_name_2025, transect,
+      site_official = site_name_2025, latitude = latitude_2025,
+      longitude = longitude_2025, mpa_name, mpa_type, key_priority = 1L
+    ),
+  margin_meta |>
+    transmute(
+      year = 2025L, site_key = site_name_2024, transect,
+      site_official = site_name_2025, latitude = latitude_2025,
+      longitude = longitude_2025, mpa_name, mpa_type, key_priority = 2L
+    )
+) |>
+  filter(!is.na(site_key)) |>
+  arrange(year, site_key, transect, key_priority) |>
+  distinct(year, site_key, transect, .keep_all = TRUE) |>
+  select(-key_priority) |>
+  mutate(site_lookup_matched = TRUE)
+
+stopifnot(!anyDuplicated(margin_star_locations[c("year", "site_key", "transect")]))
 
 recovery_derm_term <- recovery_derm |>
   transmute(
-    survey = "Recovery",
-    site,
-    observation_date = as.Date(date),
-    year = year(as.Date(date)),
-    count = as.numeric(count),
-    species
+    site_source = site, site_key = normalize_site(site), site_type, zone,
+    transect, observation_date = as.Date(date),
+    year = year(as.Date(date)), count = as.numeric(count), species
   ) |>
-  filter(observation_date >= permit_start, observation_date <= permit_end)
+  filter(observation_date >= permit_start, observation_date <= permit_end) |>
+  left_join(recovery_locations, by = c("year", "site_key", "site_type", "zone")) |>
+  transmute(
+    survey = "Recovery", site = site_key, site_source, site_type, zone,
+    transect, observation_date, year, count, species, latitude, longitude,
+    mpa_name, mpa_type, site_lookup_matched = coalesce(site_lookup_matched, FALSE)
+  )
 
 margin_derm_term <- margin_derm |>
   transmute(
-    survey = "Margin",
-    site,
-    observation_date = as.Date(date),
-    year = year(as.Date(date)),
-    count = as.numeric(count),
-    species
+    site_source = site, site_key = normalize_site(site), transect,
+    observation_date = as.Date(date), year = year(as.Date(date)),
+    count = as.numeric(count), species
   ) |>
-  filter(observation_date >= permit_start, observation_date <= permit_end)
+  filter(observation_date >= permit_start, observation_date <= permit_end) |>
+  left_join(margin_star_locations, by = c("year", "site_key", "transect")) |>
+  transmute(
+    survey = "Margin", site = coalesce(site_official, site_key), site_source,
+    site_type = NA_character_, zone = NA_character_, transect,
+    observation_date, year, count, species, latitude, longitude,
+    mpa_name, mpa_type, site_lookup_matched = coalesce(site_lookup_matched, FALSE)
+  )
 
-derm_observations <- bind_rows(recovery_derm_term, margin_derm_term)
+derm_observations <- bind_rows(recovery_derm_term, margin_derm_term) |>
+  mutate(disposition = "OB - observed/no take")
 ```
 
 ## Data coverage
@@ -142,17 +286,28 @@ derm_observations <- bind_rows(recovery_derm_term, margin_derm_term)
 ```{r}
 #| label: coverage-summary
 coverage <- tibble::tibble(
-  dataset = c("Recovery urchin dissection", "Margin urchin dissection", "Recovery leather-star observations", "Margin leather-star observations"),
-  records = c(nrow(recovery_dissection), nrow(margin_dissection), nrow(recovery_derm), nrow(margin_derm)),
+  dataset = c("Recovery urchin records", "Margin urchin records", "Recovery leather-star records", "Margin leather-star records"),
+  source_records = c(
+    sum(dissection_dat$survey_type == "Recovery"),
+    sum(dissection_dat$survey_type == "Margin"),
+    nrow(recovery_derm),
+    nrow(margin_derm)
+  ),
+  records_in_report = c(
+    sum(urchins$survey == "Recovery"),
+    sum(urchins$survey == "Margin"),
+    nrow(recovery_derm_term),
+    nrow(margin_derm_term)
+  ),
   first_date = as.Date(c(
-    min(recovery_dissection$survey_date, na.rm = TRUE),
-    min(margin_dissection$date_collected, na.rm = TRUE),
+    min(dissection_dat$date_collected[dissection_dat$survey_type == "Recovery"], na.rm = TRUE),
+    min(dissection_dat$date_collected[dissection_dat$survey_type == "Margin"], na.rm = TRUE),
     min(as.Date(recovery_derm$date), na.rm = TRUE),
     min(as.Date(margin_derm$date), na.rm = TRUE)
   )),
   last_date = as.Date(c(
-    max(recovery_dissection$survey_date, na.rm = TRUE),
-    max(margin_dissection$date_collected, na.rm = TRUE),
+    max(dissection_dat$date_collected[dissection_dat$survey_type == "Recovery"], na.rm = TRUE),
+    max(dissection_dat$date_collected[dissection_dat$survey_type == "Margin"], na.rm = TRUE),
     max(as.Date(recovery_derm$date), na.rm = TRUE),
     max(as.Date(margin_derm$date), na.rm = TRUE)
   ))
@@ -161,24 +316,21 @@ coverage <- tibble::tibble(
 knitr::kable(coverage, caption = "Coverage of the loaded source data")
 ```
 
+The permit term extends through November 29, 2026, but the loaded sources currently end on `{r} max(dissection_dat$date_collected, na.rm = TRUE)` for urchin dissections and `{r} max(c(as.Date(recovery_derm$date), as.Date(margin_derm$date)), na.rm = TRUE)` for leather-star observations. Confirm that no 2026 collections or observations are missing from the source files before filing.
+
 # Urchin collections
 
 ## Recovery surveys
 
-Counts are the number of dissection records for each site-year-species combination. A zero indicates no records of that species for a site-year represented in the source data.
+Counts are retained specimen records grouped by site, year, species, recorded sex, and location. Site type and zone distinguish Recovery locations; transect distinguishes Margin waypoints. Missing MPA assignments are retained in the tables.
 
 ```{r}
 #| label: recovery-site-year
-recovery_site_year <- recovery_urchins |>
-  count(site, year, species, name = "individuals") |>
-  group_by(site, year) |>
-  complete(
-    species = c("Purple sea urchin", "Red sea urchin"),
-    fill = list(individuals = 0L)
-  ) |>
-  ungroup() |>
-  pivot_wider(names_from = species, values_from = individuals) |>
-  arrange(year, site)
+recovery_site_year <- urchins |>
+  filter(survey == "Recovery") |>
+  group_by(site, site_type, zone, year, latitude, longitude, mpa_name, mpa_type, species, sex_report) |>
+  summarize(individuals = sum(individuals), .groups = "drop") |>
+  arrange(year, site, site_type, zone, species, sex_report)
 
 knitr::kable(recovery_site_year, caption = "Recovery urchins collected by site and year")
 ```
@@ -187,16 +339,11 @@ knitr::kable(recovery_site_year, caption = "Recovery urchins collected by site a
 
 ```{r}
 #| label: margin-site-year
-margin_site_year <- margin_urchins |>
-  count(site, year, species, name = "individuals") |>
-  group_by(site, year) |>
-  complete(
-    species = c("Purple sea urchin", "Red sea urchin"),
-    fill = list(individuals = 0L)
-  ) |>
-  ungroup() |>
-  pivot_wider(names_from = species, values_from = individuals) |>
-  arrange(year, site)
+margin_site_year <- urchins |>
+  filter(survey == "Margin") |>
+  group_by(site, transect, year, latitude, longitude, mpa_name, mpa_type, species, sex_report) |>
+  summarize(individuals = sum(individuals), .groups = "drop") |>
+  arrange(year, site, transect, species, sex_report)
 
 knitr::kable(margin_site_year, caption = "Margin urchins collected by site and year")
 ```
@@ -206,13 +353,15 @@ knitr::kable(margin_site_year, caption = "Margin urchins collected by site and y
 ```{r}
 #| label: urchin-permit-totals
 urchin_limits <- tibble::tibble(
+  species_code = c("purple_urchin", "red_urchin"),
   species = c("Purple sea urchin", "Red sea urchin"),
   authorized_for_permit_term = c(8100L, 8100L)
 )
 
 urchin_permit_totals <- urchins |>
-  count(species, name = "recorded_specimens") |>
-  right_join(urchin_limits, by = "species") |>
+  filter(!is.na(species_code)) |>
+  count(species_code, name = "recorded_specimens") |>
+  right_join(urchin_limits, by = "species_code") |>
   mutate(
     recorded_specimens = coalesce(recorded_specimens, 0L),
     remaining_under_limit = authorized_for_permit_term - recorded_specimens
@@ -224,42 +373,62 @@ knitr::kable(urchin_permit_totals, caption = "Cumulative urchin records compared
 
 ## Date-level supporting counts
 
-The MWR instructions call for records to be grouped by location and date. These tables provide date-level counts by site and species; they are included as supporting detail for the annual summaries.
+The MWR instructions call for records to be grouped by location and date. These supporting tables retain site, transect or zone, coordinates, MPA assignment, species, sex, and disposition. Life stage is shown as not recorded because the dissection source has no life-stage field.
 
 ```{r}
 #| label: recovery-date-level
-recovery_date_counts <- recovery_urchins |>
-  count(site, collection_date, species, scientific_name, name = "total_taken") |>
-  mutate(life_stage = "Adult", disposition = "S - sacrificed") |>
-  arrange(collection_date, site, species)
+recovery_date_counts <- urchins |>
+  filter(survey == "Recovery") |>
+  group_by(site, site_type, zone, transect, collection_date, latitude, longitude,
+           mpa_name, mpa_type, species, scientific_name, sex_report, life_stage, disposition) |>
+  summarize(
+    total_taken = sum(individuals),
+    source_species_labels = paste(sort(unique(if_else(
+      is.na(species_source) | trimws(species_source) == "",
+      "Missing in source", species_source
+    ))), collapse = "; "),
+    .groups = "drop"
+  ) |>
+  arrange(collection_date, site, site_type, zone, species, sex_report)
 
 knitr::kable(recovery_date_counts, caption = "Recovery urchin counts by site, collection date, and species")
 ```
 
 ```{r}
 #| label: margin-date-level
-margin_date_counts <- margin_urchins |>
-  count(site, collection_date, species, scientific_name, name = "total_taken") |>
-  mutate(life_stage = "Adult", disposition = "S - sacrificed") |>
-  arrange(collection_date, site, species)
+margin_date_counts <- urchins |>
+  filter(survey == "Margin") |>
+  group_by(site, site_type, zone, transect, collection_date, latitude, longitude,
+           mpa_name, mpa_type, species, scientific_name, sex_report, life_stage, disposition) |>
+  summarize(
+    total_taken = sum(individuals),
+    source_species_labels = paste(sort(unique(if_else(
+      is.na(species_source) | trimws(species_source) == "",
+      "Missing in source", species_source
+    ))), collapse = "; "),
+    .groups = "drop"
+  ) |>
+  arrange(collection_date, site, transect, species, sex_report)
 
 knitr::kable(margin_date_counts, caption = "Margin urchin counts by site, collection date, and species")
 ```
 
 # Leather-star observations
 
-Leather stars are reported as in-situ observations, not as sacrificed or removed wildlife. The permit specifies observation and in-situ release, and prohibits lethal take. The tables sum the source `count` field by survey, site, year, and date.
+Leather stars are reported as in-situ observations, not as sacrificed or removed wildlife. The permit specifies observation and in-situ release, and prohibits lethal take. Location lookups use year-specific site names; Recovery also matches site type and zone, while Margin matches transect. A 2025 Margin record may use its 2024 site identifier, so that alias is included in the crosswalk. Unmatched location records remain in the report with missing coordinates or MPA values.
 
 ```{r}
 #| label: derm-site-year
 derm_site_year <- derm_observations |>
-  group_by(survey, site, year) |>
+  group_by(survey, site, site_type, zone, transect, year,
+           latitude, longitude, mpa_name, mpa_type, species, site_lookup_matched) |>
   summarise(
+    source_site_identifiers = paste(sort(unique(site_source)), collapse = "; "),
     observation_records = n(),
     individuals_observed = sum(count, na.rm = TRUE),
     .groups = "drop"
   ) |>
-  arrange(survey, year, site)
+  arrange(survey, year, site, species)
 
 knitr::kable(derm_site_year, caption = "Leather-star observations by survey, site, and year")
 ```
@@ -267,8 +436,10 @@ knitr::kable(derm_site_year, caption = "Leather-star observations by survey, sit
 ```{r}
 #| label: derm-date-level
 derm_date_counts <- derm_observations |>
-  group_by(survey, site, observation_date) |>
+  group_by(survey, site, site_type, zone, transect, observation_date,
+           year, latitude, longitude, mpa_name, mpa_type, species, site_lookup_matched, disposition) |>
   summarise(
+    source_site_identifiers = paste(sort(unique(site_source)), collapse = "; "),
     observation_records = n(),
     individuals_observed = sum(count, na.rm = TRUE),
     .groups = "drop"
@@ -281,7 +452,10 @@ knitr::kable(derm_date_counts, caption = "Leather-star observations by survey, s
 ```{r}
 #| label: derm-permit-total
 derm_permit_total <- derm_observations |>
-  summarise(recorded_observations = sum(count, na.rm = TRUE)) |>
+  summarise(
+    observation_records = n(),
+    recorded_observations = sum(count, na.rm = TRUE)
+  ) |>
   mutate(
     authorized_quantity = 300L,
     difference_from_authorized_quantity = recorded_observations - authorized_quantity
@@ -290,7 +464,7 @@ derm_permit_total <- derm_observations |>
 knitr::kable(derm_permit_total, caption = "Leather-star observations compared with the permit quantity")
 ```
 
-For the MWR disposition field, the permit's code list defines `OB` as observed/no take. Confirm the Department's reporting instructions for these observations and reconcile the apparent quantity discrepancy before submitting.
+The current source tally is `{r} derm_permit_total$recorded_observations` individuals against an authorized quantity of `{r} derm_permit_total$authorized_quantity`, a difference of `{r} derm_permit_total$difference_from_authorized_quantity`. Confirm that `count` represents individuals and that all records belong to this permit; reconcile the excess with the permit holder before submitting. For the MWR disposition field, the permit's code list defines `OB` as observed/no take.
 
 # Data checks and limitations
 
@@ -298,22 +472,82 @@ For the MWR disposition field, the permit's code list defines `OB` as observed/n
 #| label: data-quality-checks
 quality_checks <- tibble::tibble(
   check = c(
-    "Recovery dissection rows missing site, date, or species",
-    "Margin dissection rows missing site, date, or species",
-    "Margin dissection rows missing sample number",
-    "Margin source rows labeled purple_urchins",
-    "Recovery leather-star rows before permit effective date"
+    "Full dissection source rows with missing species before the documented correction",
+    "Counted urchin specimens with unclassified species after correction",
+    "Recovery source rows not counted after site mapping/latest-survey selection",
+    "Counted urchin specimens with sex not recorded",
+    "Counted urchin specimens with missing coordinates",
+    "Counted urchin specimens with no MPA assignment",
+    "Margin dissection records with missing sample number",
+    "Recovery leather-star source records before permit start",
+    "Leather-star records without a site-table match",
+    "Leather-star records with missing coordinates",
+    "Leather-star records with no MPA assignment"
   ),
   records = c(
-    sum(is.na(recovery_dissection$site_official) | is.na(recovery_dissection$survey_date) | is.na(recovery_dissection$species)),
-    sum(is.na(margin_dissection$site) | is.na(margin_dissection$date_collected) | is.na(margin_dissection$species)),
-    sum(is.na(margin_dissection$sample_number)),
-    sum(margin_dissection$species == "purple_urchins", na.rm = TRUE),
-    sum(as.Date(recovery_derm$date) < permit_start, na.rm = TRUE)
+    sum(is.na(dissection_dat$species)),
+    sum(is.na(urchins$species_code)),
+    sum(dissection_dat$survey_type == "Recovery") - nrow(recovery_urchins),
+    sum(urchins$sex_report == "Not recorded"),
+    sum(is.na(urchins$latitude) | is.na(urchins$longitude)),
+    sum(is.na(urchins$mpa_name) | urchins$mpa_name == ""),
+    sum(is.na(dissection_dat$sample_number[dissection_dat$survey_type == "Margin"])),
+    sum(as.Date(recovery_derm$date) < permit_start, na.rm = TRUE),
+    sum(!derm_observations$site_lookup_matched),
+    sum(is.na(derm_observations$latitude) | is.na(derm_observations$longitude)),
+    sum(is.na(derm_observations$mpa_name) | derm_observations$mpa_name == "")
   )
 )
 
 knitr::kable(quality_checks, caption = "Checks relevant to interpreting the summaries")
 ```
 
-The 33 missing margin sample numbers do not affect the row-based specimen counts, but they may limit traceability to field records. Site identifiers in the leather-star sheets use a different style from those in the dissection CSVs; this report preserves the source identifiers rather than assuming they are interchangeable. The source CSVs do not contain disposition, event-specific collection method, or complete MWR location metadata, so confirm those fields against the original field records and permit before filing.
+```{r}
+#| label: location-quality
+location_quality <- bind_rows(
+  urchins |>
+    group_by(survey, year) |>
+    summarize(
+      records = n(),
+      individuals = sum(individuals),
+      records_missing_coordinates = sum(is.na(latitude) | is.na(longitude)),
+      records_without_mpa_assignment = sum(is.na(mpa_name) | mpa_name == ""),
+      records_without_site_table_match = sum(!site_lookup_matched),
+      .groups = "drop"
+    ),
+  derm_observations |>
+    group_by(survey, year) |>
+    summarize(
+      records = n(),
+      individuals = sum(count, na.rm = TRUE),
+      records_missing_coordinates = sum(is.na(latitude) | is.na(longitude)),
+      records_without_mpa_assignment = sum(is.na(mpa_name) | mpa_name == ""),
+      records_without_site_table_match = sum(!site_lookup_matched),
+      .groups = "drop"
+    )
+) |>
+  arrange(survey, year)
+
+knitr::kable(location_quality, caption = "Location coverage by survey and year")
+```
+
+```{r}
+#| label: unmatched-location-keys
+unmatched_location_keys <- bind_rows(
+  urchins |>
+    filter(!site_lookup_matched) |>
+    group_by(survey, site, year, site_type, zone, transect) |>
+    summarize(records = n(), individuals = sum(individuals), .groups = "drop"),
+  derm_observations |>
+    filter(!site_lookup_matched) |>
+    group_by(survey, site, year, site_type, zone, transect) |>
+    summarize(records = n(), individuals = sum(count, na.rm = TRUE), .groups = "drop")
+) |>
+  arrange(survey, year, site)
+
+knitr::kable(unmatched_location_keys, caption = "Records retained without a matching site-table location")
+```
+
+Missing MPA assignments are retained in all applicable count tables; an unassigned MPA does not imply that a record should be excluded. Some may be outside mapped MPA polygons, while others may need field-record review. The leather-star crosswalk standardizes source site names by year; Recovery matches site type and zone, and Margin matches transect, including the 2025 legacy-name alias. Unmatched locations remain visible above rather than being dropped.
+
+The dissection source lacks life stage, and the source files do not provide event-specific capture method, county, coordinate source, or coordinate accuracy. Missing sex and sample numbers limit detail and traceability. Confirm these form fields against field records and the permit before filing; also verify that no 2026 activities are missing from the loaded sources.

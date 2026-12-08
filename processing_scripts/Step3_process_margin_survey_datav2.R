@@ -57,7 +57,7 @@ urch_den_raw_2025 <- read_sheet(
 margin_meta <- read_csv(file.path(datdir, "processed/margin_site_table.csv"))
 
 #read dissection data
-dissection_dat <- read_csv(file.path(datdir, "processed/dissection/dissection_data_cleanedv2.csv")) %>%
+dissection_dat <- read_csv(file.path(datdir, "processed/dissection/dissection_data_cleanedv3.csv")) %>%
   filter(survey_type == "Margin") %>%
   dplyr::select(-site_type, -zone, -soft_tissue_mass_g)
 
@@ -487,34 +487,44 @@ nrow(upc_build3) == nrow(margin_join4)
 
 margin_2024 <- margin_join4 %>%
   filter(year(date) == 2024) %>%
-  left_join(., margin_meta, by = c("site" = "site_name_2024",
-                                   "date" = "survey_date_2024",
-                                   "transect")) %>%
-  filter(!is.na(date_surveyed_originally_2024)) %>%
-  select(-name_of_data_enterer, -heading_out.x, -notes,
-         -sz_mean_na, -sz_sd_na, -date_surveyed_originally_2024) %>%
-  rename(site_official = site_name_2025) %>%
-  select(-site, -observer, -buddy) %>%
-  select(survey_type, region, site = site_official,
-         latitude = latitude_2024, longitude = longitude_2024,
-         date, transect, heading = heading_out.y,
-         depth_start, depth_end, segment, everything())
-
-colnames(margin_2024)
+  inner_join(
+    margin_meta,
+    by = c("site" = "site_name_2024", "date" = "survey_date_2024", "transect")
+  ) %>%
+  mutate(
+    site = site_name_2025,
+    latitude = latitude_2024,
+    longitude = longitude_2024
+  ) %>%
+  select(-any_of(c(
+    "name_of_data_enterer", "heading_out.x", "notes", "observer", "buddy",
+    "sz_mean_na", "sz_sd_na", "site_name_2024", "site_name_2025",
+    "latitude_2024", "longitude_2024", "latitude_2025", "longitude_2025",
+    "survey_date_2024", "survey_date_2025", "date_surveyed_originally_2024"
+  ))) %>%
+  rename(heading = heading_out.y) %>%
+  select(survey_type, region, site, latitude, longitude, mpa_name, mpa_type,
+         date, transect, heading, depth_start, depth_end, segment, everything())
 
 margin_2025 <- margin_join4 %>%
   filter(year(date) == 2025) %>%
-  left_join(., margin_meta, by = c("site" = "site_name_2025",
-                                   "date" = "survey_date_2025",
-                                   "transect")) %>%
-  filter(!is.na(survey_date_2025)) %>%
-  select(-name_of_data_enterer, -heading_out.x, -notes,
-         -sz_mean_na, -date_surveyed_originally_2024) %>%
-  select(-observer, -buddy, -site_name_2024, -survey_date_2024,
-         -survey_date_2025) %>%
-  select(survey_type, region, site, latitude = latitude_2025,
-         longitude = longitude_2025, date, transect, heading = heading_out.y,
-         depth_start, depth_end, segment, everything())
+  inner_join(
+    margin_meta,
+    by = c("site" = "site_name_2025", "date" = "survey_date_2025", "transect")
+  ) %>%
+  mutate(
+    latitude = latitude_2025,
+    longitude = longitude_2025
+  ) %>%
+  select(-any_of(c(
+    "name_of_data_enterer", "heading_out.x", "notes", "observer", "buddy",
+    "sz_mean_na", "sz_sd_na", "site_name_2024", "site_name_2025",
+    "latitude_2024", "longitude_2024", "latitude_2025", "longitude_2025",
+    "survey_date_2024", "survey_date_2025", "date_surveyed_originally_2024"
+  ))) %>%
+  rename(heading = heading_out.y) %>%
+  select(survey_type, region, site, latitude, longitude, mpa_name, mpa_type,
+         date, transect, heading, depth_start, depth_end, segment, everything())
 
 margin_merge <- rbind(margin_2024, margin_2025)
 
@@ -552,11 +562,13 @@ dissection_summary <- dissection_dat %>%
     .groups = "drop"
   )
 
+
 margin_final <- margin_merge %>%
   left_join(
     dissection_summary,
     by = c("site", "date", "transect", "segment")
   )
+
 
 ################################################################################
 # QC for dissection join
