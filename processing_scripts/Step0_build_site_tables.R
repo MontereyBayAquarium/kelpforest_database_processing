@@ -44,7 +44,7 @@
 
 rm(list=ls())
 
-librarian::shelf(tidyverse,here, janitor, googlesheets4, lubridate)
+librarian::shelf(tidyverse, here, janitor, googlesheets4, lubridate, sf)
 #gs4_auth()
 
 #Set paths
@@ -56,15 +56,75 @@ margin_orig <- read_sheet(
   sheet = 5) %>% 
   clean_names()
 
+#read 2025 margin waypoints
+margin_2025_orig <- read_sheet(
+  "https://docs.google.com/spreadsheets/d/1EnLOhGma-IBsMr4nLl159BfLarCeHO25k2yhLnDsTow/edit",
+  sheet = 1) %>%
+  clean_names()
+
 #read recovery sites
 recovery_orig <- read_sheet("https://docs.google.com/spreadsheets/d/1EnLOhGma-IBsMr4nLl159BfLarCeHO25k2yhLnDsTow/edit?gid=1807281007#gid=1807281007",
                             sheet = 3) %>% 
   clean_names()
 
+#read statewide MPA polygons
+mpa_polygons <- sf::st_read(
+  "/Volumes/enhydra/data/ca_mpa/spatial/mpa_polygons/raw/ca_mpa_polygons.geojson",
+  quiet = TRUE) %>%
+  select(mpa_name = FULLNAME, mpa_type = Type)
+
+# Return one record per input row; retain multiple matches at polygon boundaries.
+assign_mpa <- function(data, longitude, latitude) {
+  points <- data %>%
+    mutate(.site_row_id = row_number()) %>%
+    filter(!is.na(.data[[longitude]]), !is.na(.data[[latitude]])) %>%
+    sf::st_as_sf(
+      coords = c(longitude, latitude),
+      crs = sf::st_crs(mpa_polygons),
+      remove = FALSE
+    )
+
+  matches <- sf::st_intersects(points, mpa_polygons)
+
+  mpa_attributes <- purrr::map(matches, function(hit) {
+    if (length(hit) == 0) {
+      return(tibble(mpa_name = NA_character_, mpa_type = NA_character_))
+    }
+
+    mpa_polygons[hit, c("mpa_name", "mpa_type")] %>%
+      sf::st_drop_geometry() %>%
+      distinct() %>%
+      arrange(mpa_name) %>%
+      summarise(across(everything(), ~ paste(.x, collapse = "; ")))
+  })
+
+  tibble(.site_row_id = points$.site_row_id) %>%
+    bind_cols(bind_rows(mpa_attributes))
+}
+
 ################################################################################
 #Step 1: process margin data
 
-marge_build1 <- margin_orig %>%
+margin_2025_build1 <- margin_2025_orig %>%
+  # Ignore non-data rows at the bottom of the worksheet
+  filter(!is.na(site_name), !is.na(transect)) %>%
+  mutate(
+    actual_longitude = purrr::map_dbl(actual_longitude, function(x) {
+      if (length(x) == 0) NA_real_ else suppressWarnings(as.numeric(x[[1]]))
+    }),
+    target_latitude = as.numeric(target_latitude),
+    target_longitude = as.numeric(target_longitude),
+    transect = as.numeric(transect),
+    date_surveyed = ymd(as.character(date_surveyed)),
+    resite_date = ymd(as.character(resite_date)),
+    latitude_2025 = coalesce(as.numeric(actual_latitude), target_latitude),
+    longitude_2025 = coalesce(actual_longitude, target_longitude),
+    survey_date_2025 = coalesce(resite_date, date_surveyed)
+  ) %>%
+  select(region, site_name, transect, latitude_2025, longitude_2025,
+         survey_date_2025)
+
+marg_build1 <- margin_orig %>%
   #set column types
   mutate(survey_type = factor(survey_type),
          region = factor(region),
@@ -121,8 +181,20 @@ marge_build1 <- margin_orig %>%
          #drop columns and rename
          select(-target_latitude, -target_longitude) %>%
          select(survey_type, region, site_name_2024, site_name_2025, transect, heading_out,
-                latitude = actual_latitude, longitude = actual_longitude, 
-                survey_date,date_surveyed_originally)
+                latitude_2024 = actual_latitude,
+                longitude_2024 = actual_longitude,
+                survey_date_2024 = survey_date,
+                date_surveyed_originally_2024 = date_surveyed_originally) %>%
+         # Keep the original columns as the 2024 metadata and add 2025 waypoints
+         left_join(margin_2025_build1,
+                   by = c("region", "site_name_2025" = "site_name", "transect"))
+
+marg_build1 <- marg_build1 %>%
+  mutate(.site_row_id = row_number()) %>%
+  # MPA membership is stable across the 2024 and 2025 margin coordinates.
+  left_join(assign_mpa(marg_build1, "longitude_2024", "latitude_2024"),
+            by = ".site_row_id") %>%
+  select(-.site_row_id)
          
 
 ################################################################################
@@ -211,6 +283,12 @@ select(survey_type, region,
     zone = factor(zone),
   )
 
+reco_build1 <- reco_build1 %>%
+  mutate(.site_row_id = row_number()) %>%
+  left_join(assign_mpa(reco_build1, "longitude", "latitude"),
+            by = ".site_row_id") %>%
+  select(-.site_row_id)
+
 ##NOTE: joining site table with the survey data based on survey date will 
 #only include the most recent sampling date for a given year. This is intentional,
 #since sites were resampled within a year only if there was an issue with the first
@@ -221,8 +299,8 @@ select(survey_type, region,
 ################################################################################
 #Step 3: export
 
-write_csv(marge_build1, file.path(datout, "margin_site_table.csv")) #last write 08 August 2025
+write_csv(marg_build1, file.path(datout, "margin_site_table.csv")) #last write 08 December 2026
 
-write_csv(reco_build1, file.path(datout, "recovery_site_table.csv")) #last write 30 Sept 2025
+write_csv(reco_build1, file.path(datout, "recovery_site_table.csv")) #last write 08 December 2026
 
 

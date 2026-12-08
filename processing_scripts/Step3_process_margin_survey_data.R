@@ -578,17 +578,18 @@ nrow(upc_build3) == nrow(margin_join4)
 margin_2024 <- margin_join4 %>%
                 filter(year(date) == 2024) %>%
                 left_join(., margin_meta, by = c("site" = "site_name_2024",
-                                                 "date" = "survey_date",
+                                                 "date" = "survey_date_2024",
                                                  "transect"
                                                  )) %>%
                   #keep only the most recent durvey date
-                  filter(!is.na(date_surveyed_originally)) %>%
+                  filter(!is.na(date_surveyed_originally_2024)) %>%
                 select(-name_of_data_enterer, -heading_out.x, -notes, 
-                       -sz_mean_na, -sz_sd_na, -date_surveyed_originally)%>%
+                       -sz_mean_na, -sz_sd_na, -date_surveyed_originally_2024)%>%
                 rename(site_official = site_name_2025) %>%
                 select(-site, -observer, -buddy)%>%
-                select(survey_type, region, site = site_official, latitude, 
-                       longitude, date, transect, heading = heading_out.y, 
+                select(survey_type, region, site = site_official,
+                       latitude = latitude_2024, longitude = longitude_2024,
+                       date, transect, heading = heading_out.y,
                        depth_start, depth_end, segment, everything())
 
 colnames(margin_2024)
@@ -596,15 +597,17 @@ colnames(margin_2024)
 margin_2025 <- margin_join4 %>%
   filter(year(date) == 2025) %>%
   left_join(., margin_meta, by = c("site" = "site_name_2025",
+                                   "date" = "survey_date_2025",
                                    "transect"
   )) %>%
   #keep only the most recent durvey date
-  filter(!is.na(date_surveyed_originally)) %>%
+  filter(!is.na(survey_date_2025)) %>%
   select(-name_of_data_enterer, -heading_out.x, -notes, 
-         -sz_mean_na, -sz_sd_na, -date_surveyed_originally)%>%
-  select(-observer, -buddy, -site_name_2024, -survey_date)%>%
-  select(survey_type, region, site, latitude, 
-         longitude, date, transect, heading = heading_out.y, 
+         -sz_mean_na, -date_surveyed_originally_2024)%>%
+  select(-observer, -buddy, -site_name_2024, -survey_date_2024,
+         -survey_date_2025)%>%
+  select(survey_type, region, site, latitude = latitude_2025,
+         longitude = longitude_2025, date, transect, heading = heading_out.y,
          depth_start, depth_end, segment, everything())
 
 margin_merge <- rbind(margin_2024, margin_2025)

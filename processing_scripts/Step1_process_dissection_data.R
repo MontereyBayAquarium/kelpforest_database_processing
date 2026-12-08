@@ -311,12 +311,13 @@ hist(gonad_recovery_join$gonad_index)
 gonad_dat_margin <- gonad_dat_full %>%
   filter(survey_type == "Margin") %>%
   mutate(transect = as.numeric(transect)) %>%
-  left_join(., margin_meta, by= c("survey_type","date_collected" = "survey_date",
+  left_join(., margin_meta, by= c("survey_type","date_collected" = "survey_date_2024",
                                   "transect",
                                     "site_number" = "site_name_2024")) %>%
   filter(!(is.na(site_number))) %>%
   select(survey_type, date_collected, date_fixed, site = site_number,
-         transect, heading_out, latitude, longitude, species, sample_number, sex, test_height_mm,
+         transect, heading_out, latitude = latitude_2024, longitude = longitude_2024,
+         species, sample_number, sex, test_height_mm,
          test_diameter_mm, animal_24hr_mass_g, gonad_mass_g, gonad_index)
 
 
@@ -325,7 +326,7 @@ gonad_dat_margin <- gonad_dat_full %>%
 
 write_csv(gonad_dat_full, file.path(datadir, "/processed/dissection/dissection_data_cleanedv2.csv")) #last write 10 October 2025
 write_csv(gonad_recovery_join, file.path(datadir, "/processed/dissection/dissection_data_recovery.csv")) #last write 16 Oct 2025
-write_csv(gonad_dat_margin, file.path(datout, "dissection_data_margin.csv")) #last write 1 April 2025
+write_csv(gonad_dat_margin, file.path(datadir, "/processed/dissection/dissection_data_margin.csv")) #last write 1 April 2025
 
 
 #export filtered data for Gabi

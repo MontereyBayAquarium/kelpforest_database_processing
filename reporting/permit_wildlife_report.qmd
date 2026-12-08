@@ -1,0 +1,319 @@
+---
+title: "Scientific collecting permit wildlife report"
+---
+
+::: {.callout-note}
+This report was generated using AI under general human direction. At the time of generation, the contents have not been comprehensively reviewed by a human analyst.
+
+<!--
+To indicate human review: Delete the line above about contents not being reviewed, and replace this comment with:
+The contents have been reviewed and validated by [Your Name], [Your Role] on [Date].
+-->
+:::
+
+# Report scope
+
+This report summarizes urchins recorded in the recovery and margin dissection datasets and leather stars recorded in the recovery and margin observation sheets for California Department of Fish and Wildlife Specific Use Permit S-191260004-23279-001. Urchin summaries are shown by survey, site, year, and species. Leather-star observations are reported separately from sacrificed specimens.
+
+The permit was effective November 30, 2023, through November 29, 2026. The permit instructions state that the Mandatory Wildlife Report (MWR) is due within 30 days after expiration, or when a renewal application is submitted, whichever comes first. If no renewal application was submitted earlier, 30 days after expiration is December 29, 2026.
+
+::: {.callout-important}
+The amended permit authorizes up to 8,100 purple sea urchins and 8,100 red sea urchins over the permit term. It authorizes 300 leather-star observations, with lethal take prohibited. The loaded leather-star records sum to 450 observations during the permit term (320 recovery and 130 margin). This is above the stated quantity of 300 and needs reconciliation with the permit holder before this report is submitted. Confirm that the observation `count` fields represent individuals, and that all records belong to this permit.
+:::
+
+# Data and counting approach
+
+The dissection CSVs do not contain a disposition field. As directed by the data provider, all records in these dissection datasets are treated as sacrificed specimens. Each row is counted as one measured urchin; sample numbers are not treated as unique individual identifiers. In the margin data, the source label `purple_urchins` is standardized to `purple_urchin` for summaries; the source records are otherwise retained.
+
+For leather stars, the `count` field is summed because a row may record more than one observed animal. These records are treated as in-situ observations only, with no lethal take. Sixteen recovery observation records dated before the permit effective date are excluded from permit-term tallies.
+
+The MWR instructions group records by a single location and date, with age/life stage or take-method category. The annual tables below provide the requested site-year summaries; the date-level tables provide a more detailed supporting breakdown. This report does not replace the Department's MWR form. Review the form's required fields—such as exact MPA, coordinates, coordinate source/accuracy, and event-specific capture method—against field records before filing.
+
+```{r}
+#| label: load-packages
+library(dplyr)
+library(tidyr)
+library(lubridate)
+library(knitr)
+```
+
+```{r}
+#| label: load-data
+recovery_path <- "/Volumes/enhydra/data/kelp_recovery/MBA_kelp_forest_database/processed/dissection/dissection_data_recovery.csv"
+margin_path <- "/Volumes/enhydra/data/kelp_recovery/MBA_kelp_forest_database/processed/dissection/dissection_data_margin.csv"
+
+recovery_dissection <- readr::read_csv(recovery_path, show_col_types = FALSE)
+margin_dissection <- readr::read_csv(margin_path, show_col_types = FALSE)
+
+recovery_derm <- googlesheets4::read_sheet(
+  "https://docs.google.com/spreadsheets/d/1CDyHJqlKW5uRpg2Y9a7cfW5_a-5n_OkGv_RbiEKGDnA/edit?gid=344647275#gid=344647275",
+  sheet = 2
+) |>
+  janitor::clean_names()
+
+margin_derm <- googlesheets4::read_sheet(
+  "https://docs.google.com/spreadsheets/d/17nqbsYx7L1kJ9hBbrU5GtaVjnZ1drI9uCs7adlb5x8g/edit?gid=931069509#gid=931069509",
+  sheet = 2
+) |>
+  janitor::clean_names()
+```
+
+The CSV paths above refer to the processed files on the mounted data volume. Rendering also requires access to both Google Sheets; `googlesheets4` may prompt for authentication.
+
+```{r}
+#| label: prepare-counts
+permit_start <- as.Date("2023-11-30")
+permit_end <- as.Date("2026-11-29")
+
+recovery_urchins <- recovery_dissection |>
+  transmute(
+    survey = "Recovery",
+    site = site_official,
+    collection_date = as.Date(survey_date),
+    year = year(as.Date(survey_date)),
+    species_source = species,
+    species = recode(
+      species_source,
+      purple_urchin = "Purple sea urchin",
+      red_urchin = "Red sea urchin"
+    ),
+    scientific_name = recode(
+      species_source,
+      purple_urchin = "Strongylocentrotus purpuratus",
+      red_urchin = "Mesocentrotus franciscanus"
+    ),
+    latitude,
+    longitude
+  )
+
+margin_urchins <- margin_dissection |>
+  transmute(
+    survey = "Margin",
+    site,
+    collection_date = as.Date(date_collected),
+    year = year(as.Date(date_collected)),
+    species_source = species,
+    species = recode(
+      species_source,
+      purple_urchin = "Purple sea urchin",
+      purple_urchins = "Purple sea urchin",
+      red_urchin = "Red sea urchin"
+    ),
+    scientific_name = recode(
+      species_source,
+      purple_urchin = "Strongylocentrotus purpuratus",
+      purple_urchins = "Strongylocentrotus purpuratus",
+      red_urchin = "Mesocentrotus franciscanus"
+    ),
+    latitude,
+    longitude
+  )
+
+urchins <- bind_rows(recovery_urchins, margin_urchins) |>
+  filter(collection_date >= permit_start, collection_date <= permit_end)
+
+recovery_derm_term <- recovery_derm |>
+  transmute(
+    survey = "Recovery",
+    site,
+    observation_date = as.Date(date),
+    year = year(as.Date(date)),
+    count = as.numeric(count),
+    species
+  ) |>
+  filter(observation_date >= permit_start, observation_date <= permit_end)
+
+margin_derm_term <- margin_derm |>
+  transmute(
+    survey = "Margin",
+    site,
+    observation_date = as.Date(date),
+    year = year(as.Date(date)),
+    count = as.numeric(count),
+    species
+  ) |>
+  filter(observation_date >= permit_start, observation_date <= permit_end)
+
+derm_observations <- bind_rows(recovery_derm_term, margin_derm_term)
+```
+
+## Data coverage
+
+```{r}
+#| label: coverage-summary
+coverage <- tibble::tibble(
+  dataset = c("Recovery urchin dissection", "Margin urchin dissection", "Recovery leather-star observations", "Margin leather-star observations"),
+  records = c(nrow(recovery_dissection), nrow(margin_dissection), nrow(recovery_derm), nrow(margin_derm)),
+  first_date = as.Date(c(
+    min(recovery_dissection$survey_date, na.rm = TRUE),
+    min(margin_dissection$date_collected, na.rm = TRUE),
+    min(as.Date(recovery_derm$date), na.rm = TRUE),
+    min(as.Date(margin_derm$date), na.rm = TRUE)
+  )),
+  last_date = as.Date(c(
+    max(recovery_dissection$survey_date, na.rm = TRUE),
+    max(margin_dissection$date_collected, na.rm = TRUE),
+    max(as.Date(recovery_derm$date), na.rm = TRUE),
+    max(as.Date(margin_derm$date), na.rm = TRUE)
+  ))
+)
+
+knitr::kable(coverage, caption = "Coverage of the loaded source data")
+```
+
+# Urchin collections
+
+## Recovery surveys
+
+Counts are the number of dissection records for each site-year-species combination. A zero indicates no records of that species for a site-year represented in the source data.
+
+```{r}
+#| label: recovery-site-year
+recovery_site_year <- recovery_urchins |>
+  count(site, year, species, name = "individuals") |>
+  group_by(site, year) |>
+  complete(
+    species = c("Purple sea urchin", "Red sea urchin"),
+    fill = list(individuals = 0L)
+  ) |>
+  ungroup() |>
+  pivot_wider(names_from = species, values_from = individuals) |>
+  arrange(year, site)
+
+knitr::kable(recovery_site_year, caption = "Recovery urchins collected by site and year")
+```
+
+## Margin surveys
+
+```{r}
+#| label: margin-site-year
+margin_site_year <- margin_urchins |>
+  count(site, year, species, name = "individuals") |>
+  group_by(site, year) |>
+  complete(
+    species = c("Purple sea urchin", "Red sea urchin"),
+    fill = list(individuals = 0L)
+  ) |>
+  ungroup() |>
+  pivot_wider(names_from = species, values_from = individuals) |>
+  arrange(year, site)
+
+knitr::kable(margin_site_year, caption = "Margin urchins collected by site and year")
+```
+
+## Permit-term urchin totals
+
+```{r}
+#| label: urchin-permit-totals
+urchin_limits <- tibble::tibble(
+  species = c("Purple sea urchin", "Red sea urchin"),
+  authorized_for_permit_term = c(8100L, 8100L)
+)
+
+urchin_permit_totals <- urchins |>
+  count(species, name = "recorded_specimens") |>
+  right_join(urchin_limits, by = "species") |>
+  mutate(
+    recorded_specimens = coalesce(recorded_specimens, 0L),
+    remaining_under_limit = authorized_for_permit_term - recorded_specimens
+  ) |>
+  arrange(species)
+
+knitr::kable(urchin_permit_totals, caption = "Cumulative urchin records compared with amended permit limits")
+```
+
+## Date-level supporting counts
+
+The MWR instructions call for records to be grouped by location and date. These tables provide date-level counts by site and species; they are included as supporting detail for the annual summaries.
+
+```{r}
+#| label: recovery-date-level
+recovery_date_counts <- recovery_urchins |>
+  count(site, collection_date, species, scientific_name, name = "total_taken") |>
+  mutate(life_stage = "Adult", disposition = "S - sacrificed") |>
+  arrange(collection_date, site, species)
+
+knitr::kable(recovery_date_counts, caption = "Recovery urchin counts by site, collection date, and species")
+```
+
+```{r}
+#| label: margin-date-level
+margin_date_counts <- margin_urchins |>
+  count(site, collection_date, species, scientific_name, name = "total_taken") |>
+  mutate(life_stage = "Adult", disposition = "S - sacrificed") |>
+  arrange(collection_date, site, species)
+
+knitr::kable(margin_date_counts, caption = "Margin urchin counts by site, collection date, and species")
+```
+
+# Leather-star observations
+
+Leather stars are reported as in-situ observations, not as sacrificed or removed wildlife. The permit specifies observation and in-situ release, and prohibits lethal take. The tables sum the source `count` field by survey, site, year, and date.
+
+```{r}
+#| label: derm-site-year
+derm_site_year <- derm_observations |>
+  group_by(survey, site, year) |>
+  summarise(
+    observation_records = n(),
+    individuals_observed = sum(count, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  arrange(survey, year, site)
+
+knitr::kable(derm_site_year, caption = "Leather-star observations by survey, site, and year")
+```
+
+```{r}
+#| label: derm-date-level
+derm_date_counts <- derm_observations |>
+  group_by(survey, site, observation_date) |>
+  summarise(
+    observation_records = n(),
+    individuals_observed = sum(count, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  arrange(survey, observation_date, site)
+
+knitr::kable(derm_date_counts, caption = "Leather-star observations by survey, site, and date")
+```
+
+```{r}
+#| label: derm-permit-total
+derm_permit_total <- derm_observations |>
+  summarise(recorded_observations = sum(count, na.rm = TRUE)) |>
+  mutate(
+    authorized_quantity = 300L,
+    difference_from_authorized_quantity = recorded_observations - authorized_quantity
+  )
+
+knitr::kable(derm_permit_total, caption = "Leather-star observations compared with the permit quantity")
+```
+
+For the MWR disposition field, the permit's code list defines `OB` as observed/no take. Confirm the Department's reporting instructions for these observations and reconcile the apparent quantity discrepancy before submitting.
+
+# Data checks and limitations
+
+```{r}
+#| label: data-quality-checks
+quality_checks <- tibble::tibble(
+  check = c(
+    "Recovery dissection rows missing site, date, or species",
+    "Margin dissection rows missing site, date, or species",
+    "Margin dissection rows missing sample number",
+    "Margin source rows labeled purple_urchins",
+    "Recovery leather-star rows before permit effective date"
+  ),
+  records = c(
+    sum(is.na(recovery_dissection$site_official) | is.na(recovery_dissection$survey_date) | is.na(recovery_dissection$species)),
+    sum(is.na(margin_dissection$site) | is.na(margin_dissection$date_collected) | is.na(margin_dissection$species)),
+    sum(is.na(margin_dissection$sample_number)),
+    sum(margin_dissection$species == "purple_urchins", na.rm = TRUE),
+    sum(as.Date(recovery_derm$date) < permit_start, na.rm = TRUE)
+  )
+)
+
+knitr::kable(quality_checks, caption = "Checks relevant to interpreting the summaries")
+```
+
+The 33 missing margin sample numbers do not affect the row-based specimen counts, but they may limit traceability to field records. Site identifiers in the leather-star sheets use a different style from those in the dissection CSVs; this report preserves the source identifiers rather than assuming they are interchangeable. The source CSVs do not contain disposition, event-specific collection method, or complete MWR location metadata, so confirm those fields against the original field records and permit before filing.
