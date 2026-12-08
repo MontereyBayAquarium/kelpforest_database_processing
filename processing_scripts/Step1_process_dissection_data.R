@@ -12,7 +12,7 @@
 
 rm(list=ls())
 
-librarian::shelf(tidyverse,here, janitor, googlesheets4, lubridate)
+librarian::shelf(tidyverse, here, janitor, googlesheets4, lubridate, sf)
 gs4_auth()
 
 #set paths
@@ -31,6 +31,10 @@ urch_dat_orig <- read_sheet("https://docs.google.com/spreadsheets/d/1qbFjGnOgWMe
 #load site tables
 margin_meta <- read_csv(file.path(datadir, "processed/margin_site_table.csv"))
 recovery_meta <- read_csv(file.path(datadir, "processed/recovery_site_table.csv")) 
+margin_lookup_raw <- read_sheet(
+  "https://docs.google.com/spreadsheets/d/1EnLOhGma-IBsMr4nLl159BfLarCeHO25k2yhLnDsTow/edit?gid=634855602#gid=634855602",
+  sheet = 5) %>%
+  clean_names()
 
 ################################################################################
 
@@ -169,7 +173,8 @@ gonad_dat_full <- urch_dat_orig %>%
   ###################
   mutate(species = ifelse(species == "PUR","purple_urchin",species)) %>%
   #drop rows where all data are NA
-  filter(!if_all(11:17, is.na))%>%
+  filter(!if_all(c(sex, test_height_mm, test_diameter_mm, animal_wet_mass_g,
+                   animal_24hr_mass_g, gonad_mass_g, soft_tissue_mass_g), is.na)) %>%
   ###################
   # clean sample number
   ###################
@@ -220,29 +225,203 @@ gonad_dat_full <- urch_dat_orig %>%
 ##Warnings ok
   
 
+# Attach site waypoint metadata by survey year and site keys. Collection dates can
+# differ from the official site-table survey dates, so date is not a location key.
+gonad_dat_full_keyed <- gonad_dat_full %>%
+  mutate(
+    .sample_row_id = row_number(),
+    .survey_year = as.integer(year(date_collected)),
+    .transect_key = suppressWarnings(as.numeric(transect))
+  )
+
+margin_location_lookup <- bind_rows(
+  margin_meta %>%
+    transmute(
+      survey_year = 2024L,
+      site_key = site_name_2024,
+      transect_key = transect,
+      latitude = latitude_2024,
+      longitude = longitude_2024,
+      mpa_name,
+      mpa_type,
+      heading_out,
+      key_priority = 1L
+    ),
+  margin_meta %>%
+    transmute(
+      survey_year = 2025L,
+      site_key = site_name_2025,
+      transect_key = transect,
+      latitude = latitude_2025,
+      longitude = longitude_2025,
+      mpa_name,
+      mpa_type,
+      heading_out,
+      key_priority = 1L
+    ),
+  # Some 2025 dissection records still use the 2024 site identifier.
+  margin_meta %>%
+    transmute(
+      survey_year = 2025L,
+      site_key = site_name_2024,
+      transect_key = transect,
+      latitude = latitude_2025,
+      longitude = longitude_2025,
+      mpa_name,
+      mpa_type,
+      heading_out,
+      key_priority = 2L
+    )
+) %>%
+  arrange(survey_year, site_key, transect_key, key_priority) %>%
+  distinct(survey_year, site_key, transect_key, .keep_all = TRUE) %>%
+  select(-key_priority)
+
+margin_fallback_raw <- margin_lookup_raw %>%
+  filter(!is.na(site_name_2024), !is.na(transect)) %>%
+  mutate(
+    transect_key = as.numeric(transect),
+    latitude = coalesce(as.numeric(actual_latitude), as.numeric(target_latitude)),
+    longitude = coalesce(as.numeric(actual_longitude), as.numeric(target_longitude)),
+    heading_out = as.numeric(heading_out)
+  ) %>%
+  transmute(
+    survey_year = 2024L,
+    site_key = site_name_2024,
+    transect_key,
+    latitude,
+    longitude,
+    heading_out
+  ) %>%
+  anti_join(
+    margin_location_lookup %>%
+      filter(survey_year == 2024) %>%
+      select(survey_year, site_key, transect_key),
+    by = c("survey_year", "site_key", "transect_key")
+  ) %>%
+  semi_join(
+    gonad_dat_full_keyed %>%
+      filter(survey_type == "Margin", .survey_year == 2024) %>%
+      distinct(site_number, .transect_key) %>%
+      transmute(survey_year = 2024L, site_key = site_number, transect_key = .transect_key),
+    by = c("survey_year", "site_key", "transect_key")
+  )
+
+if (nrow(margin_fallback_raw) > 0) {
+  mpa_polygons_fallback <- sf::st_read(
+    "/Volumes/enhydra/data/ca_mpa/spatial/mpa_polygons/raw/ca_mpa_polygons.geojson",
+    quiet = TRUE
+  ) %>%
+    select(mpa_name = FULLNAME, mpa_type = Type)
+
+  margin_fallback_points <- margin_fallback_raw %>%
+    filter(!is.na(latitude), !is.na(longitude)) %>%
+    sf::st_as_sf(coords = c("longitude", "latitude"), crs = sf::st_crs(mpa_polygons_fallback), remove = FALSE)
+
+  fallback_matches <- sf::st_intersects(margin_fallback_points, mpa_polygons_fallback)
+  fallback_mpa_attributes <- purrr::map(fallback_matches, function(hit) {
+    if (length(hit) == 0) {
+      return(tibble(mpa_name = NA_character_, mpa_type = NA_character_))
+    }
+
+    mpa_polygons_fallback[hit, c("mpa_name", "mpa_type")] %>%
+      sf::st_drop_geometry() %>%
+      distinct() %>%
+      arrange(mpa_name) %>%
+      summarise(across(everything(), ~ paste(.x, collapse = "; ")))
+  })
+
+  margin_fallback_lookup <- margin_fallback_points %>%
+    sf::st_drop_geometry() %>%
+    select(survey_year, site_key, transect_key, latitude, longitude, heading_out) %>%
+    bind_cols(bind_rows(fallback_mpa_attributes))
+
+  margin_location_lookup <- bind_rows(margin_location_lookup, margin_fallback_lookup)
+}
+
+recovery_location_lookup <- bind_rows(
+  recovery_meta %>%
+    transmute(
+      survey_year = 2024L,
+      site_key = site_name_2024,
+      site_type_key = site_type_2024,
+      zone_key = zone,
+      latitude,
+      longitude,
+      mpa_name,
+      mpa_type
+    ),
+  recovery_meta %>%
+    transmute(
+      survey_year = 2025L,
+      site_key = site_name_2025,
+      site_type_key = site_type_2025,
+      zone_key = zone,
+      latitude,
+      longitude,
+      mpa_name,
+      mpa_type
+    )
+)
+
+stopifnot(
+  !anyDuplicated(margin_location_lookup[c("survey_year", "site_key", "transect_key")]),
+  !anyDuplicated(recovery_location_lookup[c("survey_year", "site_key", "site_type_key", "zone_key")])
+)
+
+gonad_dat_margin_location <- gonad_dat_full_keyed %>%
+  filter(survey_type == "Margin") %>%
+  left_join(
+    margin_location_lookup,
+    by = c(".survey_year" = "survey_year", "site_number" = "site_key", ".transect_key" = "transect_key")
+  )
+
+gonad_dat_recovery_location <- gonad_dat_full_keyed %>%
+  filter(survey_type == "Recovery") %>%
+  left_join(
+    recovery_location_lookup,
+    by = c(".survey_year" = "survey_year", "site_number" = "site_key", "site_type" = "site_type_key", "zone" = "zone_key")
+  )
+
+sample_location_metadata <- bind_rows(
+  gonad_dat_margin_location %>%
+    select(.sample_row_id, latitude, longitude, mpa_name, mpa_type),
+  gonad_dat_recovery_location %>%
+    select(.sample_row_id, latitude, longitude, mpa_name, mpa_type)
+)
+
+stopifnot(!anyDuplicated(sample_location_metadata$.sample_row_id))
+
+gonad_dat_full <- gonad_dat_full_keyed %>%
+  left_join(sample_location_metadata, by = ".sample_row_id") %>%
+  select(-.sample_row_id, -.survey_year, -.transect_key)
+
 ################################################################################
 #Step 2 - parse data for recovery surveys -- correct site names and filter 
 #for join
 
-#Step 3 - separate 2024 and 2025 to do the site table join, then merge
-reco_meta_2024 <- recovery_meta %>% filter(year(survey_date_2024) == 2024)
+#Create year-specific site crosswalks. Collection dates are not site-location keys.
+reco_meta_2024 <- recovery_meta %>%
+  select(site_name_2024, site_type_2024, site_name_2025, site_type_2025, zone, region) %>%
+  distinct()
+
+reco_meta_2025 <- recovery_meta %>%
+  select(site_name_2025, site_type_2025, zone, region) %>%
+  distinct()
 
 gonad_dat_recovery_2024 <- gonad_dat_full %>%
   filter(survey_type == "Recovery") %>%
   filter(year(date_collected) == 2024) %>%
-  left_join(., recovery_meta, by = c("date_collected" = "survey_date_2024",
-                                     "site_number" = "site_name_2024",
+  left_join(., reco_meta_2024, by = c("site_number" = "site_name_2024",
                                      "site_type" = "site_type_2024",
                                      "zone"))%>%
-  select(-survey_type.y)%>%
   #now we must be very careful to adopt the new site names and types
-  dplyr::select(survey_type = survey_type.x, region, latitude, longitude,
+  dplyr::select(survey_type, region, latitude, longitude, mpa_name, mpa_type,
          site_official = site_name_2025, site_type_official = site_type_2025,
          survey_date = date_collected, zone, transect, everything()) %>%
   #Note: NA in site_official can get dropped because the site was resampled
   filter(!is.na(site_official))%>%
-  select(-transect, -soft_tissue_mass_g, -notes, -latitude_old, -longitude_old,
-         -survey_date_2025, -site_type, -site_number) %>%
+  select(-transect, -soft_tissue_mass_g, -site_type, -site_number) %>%
   # Group and keep only the latest survey per site/year (some sites were resampled)
   group_by(
     site_official, site_type_official, zone
@@ -254,19 +433,16 @@ gonad_dat_recovery_2024 <- gonad_dat_full %>%
 gonad_dat_recovery_2025 <- gonad_dat_full %>%
   filter(survey_type == "Recovery") %>%
   filter(year(date_collected) == 2025) %>%
-  left_join(., recovery_meta, by = c("date_collected" = "survey_date_2025",
-                                     "site_number" = "site_name_2025",
+  left_join(., reco_meta_2025, by = c("site_number" = "site_name_2025",
                                      "site_type" = "site_type_2025",
                                      "zone"))%>%
-  select(-survey_type.y)%>%
   #now we must be very careful to adopt the new site names and types
-  dplyr::select(survey_type = survey_type.x, region, latitude, longitude,
+  dplyr::select(survey_type, region, latitude, longitude, mpa_name, mpa_type,
                 site_official = site_number, site_type_official = site_type,
                 survey_date = date_collected, zone, transect, everything()) %>%
   #Note: NA in site_official can get dropped because the site was resampled
   filter(!is.na(site_official))%>%
-  select(-transect, -soft_tissue_mass_g, -notes, -latitude_old, -longitude_old,
-         -site_name_2024, -site_type_2024, -survey_date_2024) %>%
+  select(-transect, -soft_tissue_mass_g) %>%
   # Group and keep only the latest survey per site/year (some sites were resampled)
   group_by(
     site_official, site_type_official, zone
@@ -308,15 +484,11 @@ hist(gonad_recovery_join$gonad_index)
 #Step 3 - parse data for margin surveys -- correct site names and filter 
 #for join
 
-gonad_dat_margin <- gonad_dat_full %>%
-  filter(survey_type == "Margin") %>%
+gonad_dat_margin <- gonad_dat_margin_location %>%
   mutate(transect = as.numeric(transect)) %>%
-  left_join(., margin_meta, by= c("survey_type","date_collected" = "survey_date_2024",
-                                  "transect",
-                                    "site_number" = "site_name_2024")) %>%
   filter(!(is.na(site_number))) %>%
   select(survey_type, date_collected, date_fixed, site = site_number,
-         transect, heading_out, latitude = latitude_2024, longitude = longitude_2024,
+         transect, heading_out, latitude, longitude, mpa_name, mpa_type,
          species, sample_number, sex, test_height_mm,
          test_diameter_mm, animal_24hr_mass_g, gonad_mass_g, gonad_index)
 
@@ -324,9 +496,9 @@ gonad_dat_margin <- gonad_dat_full %>%
 ################################################################################
 #export
 
-write_csv(gonad_dat_full, file.path(datadir, "/processed/dissection/dissection_data_cleanedv2.csv")) #last write 10 October 2025
-write_csv(gonad_recovery_join, file.path(datadir, "/processed/dissection/dissection_data_recovery.csv")) #last write 16 Oct 2025
-write_csv(gonad_dat_margin, file.path(datadir, "/processed/dissection/dissection_data_margin.csv")) #last write 1 April 2025
+write_csv(gonad_dat_full, file.path(datadir, "/processed/dissection/dissection_data_cleanedv3.csv")) #last write 08 Dec 2026
+write_csv(gonad_recovery_join, file.path(datadir, "/processed/dissection/dissection_data_recoveryv2.csv")) #last write 08 Dec 2026
+write_csv(gonad_dat_margin, file.path(datadir, "/processed/dissection/dissection_data_marginv2.csv")) #last write 08 Dec 2026
 
 
 #export filtered data for Gabi
@@ -335,7 +507,7 @@ gonad_dat_margin_2025 <- gonad_dat_margin |>
     date_collected >= as.Date("2025-01-01"),
     date_collected <  as.Date("2026-01-01")
   ) %>%
-  dplyr::select(-heading_out, -latitude, -longitude)
+  dplyr::select(-heading_out)
 
 
 readr::write_csv(
